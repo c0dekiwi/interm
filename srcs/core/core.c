@@ -13,7 +13,7 @@
 
 int	app_main(t_ksv cmd);
 
-void	print_prompt(int error_code)
+static void	interm_print_prompt(int error_code)
 {
 	if (error_code)
 		k_putnstr(INTERM_PROMPT_FAIL " ", sizeof(INTERM_PROMPT_FAIL));
@@ -21,7 +21,7 @@ void	print_prompt(int error_code)
 		k_putnstr(INTERM_PROMPT_SUCCESS " ", sizeof(INTERM_PROMPT_SUCCESS));
 }
 
-enum key_code {
+enum interm_key_code {
 	INTERM_KEY_BCS = 8,
 	INTERM_KEY_ESC = 27,
 	INTERM_KEY_DEL = 127,
@@ -37,7 +37,7 @@ enum key_code {
 };
 
 // Used when encountering an escape character
-int	get_key(void)
+static int	interm_get_key(void)
 {
 	if (!terminal.init)
 		return -1;
@@ -86,7 +86,7 @@ int	get_key(void)
 	return -1;
 }
 
-void	delete_char_at_cursor(t_ksv *cmd, size_t *cursor)
+static void	interm_delete_char_at_cursor(t_ksv *cmd, size_t *cursor)
 {
 	if (!*cursor || !cmd->len)
 		return;
@@ -98,16 +98,20 @@ void	delete_char_at_cursor(t_ksv *cmd, size_t *cursor)
 
 #include <signal.h>
 static volatile sig_atomic_t	running = 1;
-void	handle_signal(int signal)
+static void	(*signal_callback)(int) = NULL;
+
+static void	interm_handle_signal(int signal)
 {
-	(void)signal;
 	running = 0;
 	term_restore();
+	if (signal_callback) signal_callback(signal);
 }
 
-int main(void) {
+int interm_prompter(void (*_signal_callback)(int)) {
 	struct sigaction	sa = {0};
-	sa.sa_handler = handle_signal;
+	if (_signal_callback)
+		signal_callback = _signal_callback;
+	sa.sa_handler = interm_handle_signal;
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
@@ -122,7 +126,7 @@ int main(void) {
 	size_t	cursor = 0;
 	int		error_code = 0;
 
-	print_prompt(error_code);
+	interm_print_prompt(error_code);
 	while (running) {
 		int r = read(terminal.fd, &c, 1);
 		if (r > 0) {
@@ -148,20 +152,20 @@ int main(void) {
 				}
 				else
 					k_putnstr("\r\n", 2);
-				print_prompt(error_code);
+				interm_print_prompt(error_code);
 			}
 
 			else if (c == 0x7f || c == 0x08) {
 				if (cursor && cmd.len) {
-					delete_char_at_cursor(&cmd, &cursor);
-					print_prompt(error_code);
+					interm_delete_char_at_cursor(&cmd, &cursor);
+					interm_print_prompt(error_code);
 					k_printf("%.*s\033[K\033[%dG",
 						cmd.len, cmd.str, cursor + sizeof(INTERM_PROMPT) + 1);
 				}
 			}
 
 			else if (c == '\033') {
-				int key = get_key();
+				int key = interm_get_key();
 				switch (key) {
 					case INTERM_KEY_END:
 					case INTERM_KEY_UP:
@@ -201,8 +205,8 @@ int main(void) {
 					case INTERM_KEY_DEL:
 						if (cursor < cmd.len) {
 							++cursor;
-							delete_char_at_cursor(&cmd, &cursor);
-							print_prompt(error_code);
+							interm_delete_char_at_cursor(&cmd, &cursor);
+							interm_print_prompt(error_code);
 							k_printf("%.*s\033[K", cmd.len, cmd.str);
 						}
 						break;
@@ -222,7 +226,7 @@ int main(void) {
 					cmd.str[cursor] = c;
 					++cmd.len;
 					++cursor;
-					print_prompt(error_code);
+					interm_print_prompt(error_code);
 					k_printf("%.*s\033[K\033[%dG",
 						cmd.len, cmd.str, cursor + sizeof(INTERM_PROMPT) + 1);
 				}

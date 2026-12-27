@@ -9,7 +9,7 @@ PROG_NAME=interm
 PROG=bin/$(PROG_NAME)
 
 LIB_INCD=libk/incl
-INCD=incl
+INCD=incl/interm
 INCF=
 INCL=$(patsubst %, $(INCD)/%, $(INCF))
 IFLAGS=-I$(INCD) $(addprefix -I, $(LIB_INCD))
