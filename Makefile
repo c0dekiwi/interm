@@ -18,7 +18,7 @@ SRCD=srcs
 SRCF= \
 	app_main.c \
 	$(addprefix core/, \
-		main.c \
+		core.c \
 		terminal_mode.c \
 	)
 SRCS=$(patsubst %, $(SRCD)/%, $(SRCF))
