@@ -7,24 +7,33 @@
 #include "libk_sv.h"
 #include "terminal_mode.h"
 
-#define PROGRAM_PROMPT "\033[32m>\033[0m"
-#define PROGRAM_PROMPT_LEN 1
+#define INTERM_PROMPT ">"
+#define INTERM_PROMPT_SUCCESS "\r\033[32m"INTERM_PROMPT"\033[0m"
+#define INTERM_PROMPT_FAIL "\r\033[31m"INTERM_PROMPT"\033[0m"
 
-void	app_main(t_ksv cmd);
+int	app_main(t_ksv cmd);
+
+void	print_prompt(int error_code)
+{
+	if (error_code)
+		k_putnstr(INTERM_PROMPT_FAIL " ", sizeof(INTERM_PROMPT_FAIL));
+	else
+		k_putnstr(INTERM_PROMPT_SUCCESS " ", sizeof(INTERM_PROMPT_SUCCESS));
+}
 
 enum key_code {
-	KEY_BCS = 8,
-	KEY_ESC = 27,
-	KEY_DEL = 127,
+	INTERM_KEY_BCS = 8,
+	INTERM_KEY_ESC = 27,
+	INTERM_KEY_DEL = 127,
 
-	KEY_CTRL_LEFT = 1000,
-	KEY_CTRL_RIGHT,
-	KEY_UP,
-	KEY_DOWN,
-	KEY_RIGHT,
-	KEY_LEFT,
-	KEY_HOME,
-	KEY_END,
+	INTERM_KEY_CTRL_LEFT = 1000,
+	INTERM_KEY_CTRL_RIGHT,
+	INTERM_KEY_UP,
+	INTERM_KEY_DOWN,
+	INTERM_KEY_RIGHT,
+	INTERM_KEY_LEFT,
+	INTERM_KEY_HOME,
+	INTERM_KEY_END,
 };
 
 // Used when encountering an escape character
@@ -50,22 +59,22 @@ int	get_key(void)
 	if (r < 0)
 		return -1;
 	else if (!seq.len)
-		return KEY_ESC;
+		return INTERM_KEY_ESC;
 	else if (seq.str[0] == '[') {
 		if (seq.len == 2) switch (seq.str[1]) {
-			case 'A': return KEY_UP;
-			case 'B': return KEY_DOWN;
-			case 'C': return KEY_RIGHT;
-			case 'D': return KEY_LEFT;
-			case 'H': return KEY_HOME;
-			case 'F': return KEY_END;
+			case 'A': return INTERM_KEY_UP;
+			case 'B': return INTERM_KEY_DOWN;
+			case 'C': return INTERM_KEY_RIGHT;
+			case 'D': return INTERM_KEY_LEFT;
+			case 'H': return INTERM_KEY_HOME;
+			case 'F': return INTERM_KEY_END;
 		}
 		else if (!k_strncmp("[1;5C", seq.str, seq.len))
-			return KEY_CTRL_RIGHT;
+			return INTERM_KEY_CTRL_RIGHT;
 		else if (!k_strncmp("[1;5D", seq.str, seq.len))
-			return KEY_CTRL_LEFT;
+			return INTERM_KEY_CTRL_LEFT;
 		else if (!k_strncmp("[3~", seq.str, seq.len))
-			return KEY_DEL;
+			return INTERM_KEY_DEL;
 	}
 
 	for (size_t i = 0; i < seq.len; ++i) {
@@ -111,8 +120,9 @@ int main(void) {
 	char	cmd_buffer[1024];
 	t_ksv	cmd = {.str = cmd_buffer};
 	size_t	cursor = 0;
+	int		error_code = 0;
 
-	k_printf(PROGRAM_PROMPT" ");
+	print_prompt(error_code);
 	while (running) {
 		int r = read(terminal.fd, &c, 1);
 		if (r > 0) {
@@ -124,42 +134,44 @@ int main(void) {
 						break;
 					}
 					else if (!k_strncmp("clear", cmd.str, cmd.len)) {
-						k_putnstr("\033[H\033[J", sizeof("\033[H\033[J"));
+						k_putnstr("\033[H\033[J", sizeof("\033[H\033[J") - 1);
 					}
 					else {
 						term_restore();
-						app_main(cmd);
+						error_code = app_main(cmd);
 						term_set_raw();
 						k_putnstr("\r\n", 2);
+						k_printf("Exit code: %d\n", error_code);
 					}
 					cursor = 0;
 					cmd.len = 0;
 				}
 				else
 					k_putnstr("\r\n", 2);
-				k_putnstr(PROGRAM_PROMPT" ", sizeof(PROGRAM_PROMPT) + 1);
+				print_prompt(error_code);
 			}
 
 			else if (c == 0x7f || c == 0x08) {
 				if (cursor && cmd.len) {
 					delete_char_at_cursor(&cmd, &cursor);
-					k_printf("\r"PROGRAM_PROMPT" %.*s\033[K\033[%dG",
-						cmd.len, cmd.str, cursor + PROGRAM_PROMPT_LEN + 2);
+					print_prompt(error_code);
+					k_printf("%.*s\033[K\033[%dG",
+						cmd.len, cmd.str, cursor + sizeof(INTERM_PROMPT) + 1);
 				}
 			}
 
 			else if (c == '\033') {
 				int key = get_key();
 				switch (key) {
-					case KEY_END:
-					case KEY_UP:
+					case INTERM_KEY_END:
+					case INTERM_KEY_UP:
 						cursor = cmd.len;
 						break;
-					case KEY_HOME:
-					case KEY_DOWN:
+					case INTERM_KEY_HOME:
+					case INTERM_KEY_DOWN:
 						cursor = 0;
 						break;
-					case KEY_CTRL_RIGHT:
+					case INTERM_KEY_CTRL_RIGHT:
 						if (cursor < cmd.len) {
 							while (cursor < cmd.len && k_isspace(cmd.str[cursor]))
 								++cursor;
@@ -167,7 +179,7 @@ int main(void) {
 								++cursor;
 						}
 						break;
-					case KEY_CTRL_LEFT:
+					case INTERM_KEY_CTRL_LEFT:
 						if (cursor) {
 							--cursor;
 							while (cursor && !k_isspace(cmd.str[cursor]))
@@ -178,26 +190,27 @@ int main(void) {
 								++cursor;
 						}
 						break;
-					case KEY_RIGHT:
+					case INTERM_KEY_RIGHT:
 						if (cursor < cmd.len)
 							++cursor;
 						break;
-					case KEY_LEFT:
+					case INTERM_KEY_LEFT:
 						if (cursor)
 							--cursor;
 						break;
-					case KEY_DEL:
+					case INTERM_KEY_DEL:
 						if (cursor < cmd.len) {
 							++cursor;
 							delete_char_at_cursor(&cmd, &cursor);
-							k_printf("\r"PROGRAM_PROMPT" %.*s\033[K", cmd.len, cmd.str);
+							print_prompt(error_code);
+							k_printf("%.*s\033[K", cmd.len, cmd.str);
 						}
 						break;
 					default:
 						//k_printf("[%d]", key);
 						break;
 				}
-				k_printf("\033[%dG", cursor + PROGRAM_PROMPT_LEN + 2);
+				k_printf("\033[%dG", cursor + sizeof(INTERM_PROMPT) + 1);
 			}
 
 			else if (k_isprint(c)) {
@@ -209,8 +222,9 @@ int main(void) {
 					cmd.str[cursor] = c;
 					++cmd.len;
 					++cursor;
-					k_printf("\r"PROGRAM_PROMPT" %.*s\033[K\033[%dG",
-						cmd.len, cmd.str, cursor + PROGRAM_PROMPT_LEN + 2);
+					print_prompt(error_code);
+					k_printf("%.*s\033[K\033[%dG",
+						cmd.len, cmd.str, cursor + sizeof(INTERM_PROMPT) + 1);
 				}
 			}
 		}

@@ -14,6 +14,7 @@ extern t_term	terminal;
 
 void	term_init(int fd);
 void	term_set_raw(void);
+
 void	term_restore(void);
 
 #endif // TERMINAL_MODE_H
