@@ -5,20 +5,39 @@
 
 #include "libk.h"
 #include "libk_sv.h"
+#include "interm.h"
 #include "terminal_mode.h"
 
-#define INTERM_PROMPT ">"
-#define INTERM_PROMPT_SUCCESS "\r\033[32m"INTERM_PROMPT"\033[0m"
-#define INTERM_PROMPT_FAIL "\r\033[31m"INTERM_PROMPT"\033[0m"
+#ifndef INTERM_PROMPT
+	#define INTERM_PROMPT ">"
+#endif
+#define INTERM_PROMPT_SUCCESS "\033[32m"
+#define INTERM_PROMPT_FAIL "\033[31m"
 
-int	app_main(t_ksv cmd);
-
-static void	interm_print_prompt(int error_code)
+static size_t onscreen_cursor_position(size_t cursor, t_interm_prompt _prompt)
 {
-	if (error_code)
-		k_putnstr(INTERM_PROMPT_FAIL " ", sizeof(INTERM_PROMPT_FAIL));
-	else
-		k_putnstr(INTERM_PROMPT_SUCCESS " ", sizeof(INTERM_PROMPT_SUCCESS));
+	// Cursor positions on screen start at `1` (column 1).
+	//
+	// cursor & _prompt.length are indices so we add 1 to them to account for
+	// that and treat them as column numbers.
+	//
+	// sizeof(INTERM_PROMPT) already take the '\0' into account. That makes
+	// the +1 we need for the column number.
+
+	return cursor + 1 + _prompt.length + 1 + sizeof(INTERM_PROMPT);
+}
+
+static void	interm_print_prompt(t_interm_prompt _prompt, int error_code)
+{
+	if (!_prompt.cstr)
+		k_printf("\r%s"INTERM_PROMPT"\033[0m ", error_code ? INTERM_PROMPT_FAIL : INTERM_PROMPT_SUCCESS);
+	else {
+		if (_prompt.prevent_default)
+			k_printf("\r%s ", _prompt.cstr);
+		else
+			k_printf("\r%s %s"INTERM_PROMPT"\033[0m ",
+				_prompt.cstr, error_code ? INTERM_PROMPT_FAIL : INTERM_PROMPT_SUCCESS);
+	}
 }
 
 enum interm_key_code {
@@ -36,6 +55,7 @@ enum interm_key_code {
 	INTERM_KEY_END,
 };
 
+// TODO: Handle repeating keys and very rapid keystrokes (Maybe a key queue or something)
 // Used when encountering an escape character
 static int	interm_get_key(void)
 {
@@ -97,17 +117,17 @@ static void	interm_delete_char_at_cursor(t_ksv *cmd, size_t *cursor)
 }
 
 #include <signal.h>
-static volatile sig_atomic_t	running = 1;
+static volatile sig_atomic_t	interrupt = 0;
 static void	(*signal_callback)(int) = NULL;
 
 static void	interm_handle_signal(int signal)
 {
-	running = 0;
+	interrupt = 1;
 	term_restore();
 	if (signal_callback) signal_callback(signal);
 }
 
-int interm_prompter(void (*_signal_callback)(int)) {
+int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_signal_callback)(int)) {
 	struct sigaction	sa = {0};
 	if (_signal_callback)
 		signal_callback = _signal_callback;
@@ -120,47 +140,49 @@ int interm_prompter(void (*_signal_callback)(int)) {
 	term_set_raw();
 
 
+	bool	running = true;
 	char	c;
 	char	cmd_buffer[1024];
 	t_ksv	cmd = {.str = cmd_buffer};
 	size_t	cursor = 0;
 	int		error_code = 0;
 
-	interm_print_prompt(error_code);
-	while (running) {
+	interm_print_prompt(_prompt, error_code);
+	while (running && !interrupt) {
 		int r = read(terminal.fd, &c, 1);
 		if (r > 0) {
 			if (c == '\n') {
 				if (cmd.len) {
 					k_putnstr("\r\n", 2);
-					if (!k_strncmp("exit", cmd.str, cmd.len)) {
-						running = 0;
+					if (cmd.len >= 4 && !k_strncmp("exit", cmd.str, cmd.len)) {
+						running = false;
 						break;
 					}
-					else if (!k_strncmp("clear", cmd.str, cmd.len)) {
+					else if (cmd.len >= 5 && !k_strncmp("clear", cmd.str, cmd.len)) {
 						k_putnstr("\033[H\033[J", sizeof("\033[H\033[J") - 1);
 					}
 					else {
 						term_restore();
-						error_code = app_main(cmd);
+						error_code = _app_main(cmd);
+						if (interrupt) break;
 						term_set_raw();
 						k_putnstr("\r\n", 2);
-						k_printf("Exit code: %d\n", error_code);
+//						k_printf("%s: Exit code: %d\n", _prompt.cstr, error_code);
 					}
 					cursor = 0;
 					cmd.len = 0;
 				}
 				else
 					k_putnstr("\r\n", 2);
-				interm_print_prompt(error_code);
+				interm_print_prompt(_prompt, error_code);
 			}
 
 			else if (c == 0x7f || c == 0x08) {
 				if (cursor && cmd.len) {
 					interm_delete_char_at_cursor(&cmd, &cursor);
-					interm_print_prompt(error_code);
+					interm_print_prompt(_prompt, error_code);
 					k_printf("%.*s\033[K\033[%dG",
-						cmd.len, cmd.str, cursor + sizeof(INTERM_PROMPT) + 1);
+						cmd.len, cmd.str, onscreen_cursor_position(cursor, _prompt));
 				}
 			}
 
@@ -206,7 +228,7 @@ int interm_prompter(void (*_signal_callback)(int)) {
 						if (cursor < cmd.len) {
 							++cursor;
 							interm_delete_char_at_cursor(&cmd, &cursor);
-							interm_print_prompt(error_code);
+							interm_print_prompt(_prompt, error_code);
 							k_printf("%.*s\033[K", cmd.len, cmd.str);
 						}
 						break;
@@ -214,7 +236,7 @@ int interm_prompter(void (*_signal_callback)(int)) {
 						//k_printf("[%d]", key);
 						break;
 				}
-				k_printf("\033[%dG", cursor + sizeof(INTERM_PROMPT) + 1);
+				k_printf("\033[%dG", onscreen_cursor_position(cursor, _prompt));
 			}
 
 			else if (k_isprint(c)) {
@@ -226,9 +248,9 @@ int interm_prompter(void (*_signal_callback)(int)) {
 					cmd.str[cursor] = c;
 					++cmd.len;
 					++cursor;
-					interm_print_prompt(error_code);
+					interm_print_prompt(_prompt, error_code);
 					k_printf("%.*s\033[K\033[%dG",
-						cmd.len, cmd.str, cursor + sizeof(INTERM_PROMPT) + 1);
+						cmd.len, cmd.str, onscreen_cursor_position(cursor, _prompt));
 				}
 			}
 		}
