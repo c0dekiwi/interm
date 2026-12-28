@@ -1,5 +1,6 @@
 #include "libk.h"
 #include "libk_sv.h"
+#define INTERM_IMPLEMENTATION
 #include "interm.h"
 
 int	app_main(t_ksv cmd)

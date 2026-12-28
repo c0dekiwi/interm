@@ -120,10 +120,13 @@ static void	interm_delete_char_at_cursor(t_ksv *cmd, size_t *cursor)
 static volatile sig_atomic_t	interrupt = 0;
 static void	(*signal_callback)(int) = NULL;
 
+// TODO: What happens when we need to add more signal callbacks?
+//size_t test_counter = 0;
 static void	interm_handle_signal(int signal)
 {
 	interrupt = 1;
 	term_restore();
+//	k_printf("signal handler %zu\n", ++test_counter);
 	if (signal_callback) signal_callback(signal);
 }
 
