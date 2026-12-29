@@ -2,6 +2,9 @@
 
 #include <stdlib.h>
 #include <unistd.h>
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
 
 #include "libk.h"
 #include "libk_sv.h"
@@ -14,30 +17,30 @@
 #define INTERM_PROMPT_SUCCESS "\033[32m"
 #define INTERM_PROMPT_FAIL "\033[31m"
 
-static size_t onscreen_cursor_position(size_t cursor, t_interm_prompt _prompt)
-{
-	// Cursor positions on screen start at `1` (column 1).
-	//
-	// cursor & _prompt.length are indices so we add 1 to them to account for
-	// that and treat them as column numbers.
-	//
-	// sizeof(INTERM_PROMPT) already take the '\0' into account. That makes
-	// the +1 we need for the column number.
-
-	return cursor + 1 + _prompt.length + 1 + sizeof(INTERM_PROMPT);
-}
+static size_t	__interm_prompt_length = 0;
 
 static void	interm_print_prompt(t_interm_prompt _prompt, int error_code)
 {
-	if (!_prompt.cstr)
-		k_printf("\r%s"INTERM_PROMPT"\033[0m ", error_code ? INTERM_PROMPT_FAIL : INTERM_PROMPT_SUCCESS);
+	if (!_prompt.cstr) {
+		if (_prompt.no_err_indicator)
+			k_printf("\r");
+		else
+			k_printf("\r%s"INTERM_PROMPT"\033[0m ",
+				error_code ? INTERM_PROMPT_FAIL : INTERM_PROMPT_SUCCESS);
+	}
 	else {
-		if (_prompt.prevent_default)
+		if (_prompt.no_err_indicator)
 			k_printf("\r%s ", _prompt.cstr);
 		else
 			k_printf("\r%s %s"INTERM_PROMPT"\033[0m ",
 				_prompt.cstr, error_code ? INTERM_PROMPT_FAIL : INTERM_PROMPT_SUCCESS);
 	}
+}
+
+static void	interm_print_cli(t_interm_prompt _prompt, int error_code, t_ksv cmd, size_t cursor)
+{
+	interm_print_prompt(_prompt, error_code);
+	k_printf("%.*s\033[K\033[%zuG", (int)cmd.len, cmd.str, cursor + __interm_prompt_length);
 }
 
 enum interm_key_code {
@@ -119,7 +122,6 @@ static void	interm_delete_char_at_cursor(t_ksv *cmd, size_t *cursor)
 #include <signal.h>
 static volatile sig_atomic_t	interrupt = 0;
 static void	(*signal_callback)(int) = NULL;
-
 // TODO: What happens when we need to add more signal callbacks?
 //size_t test_counter = 0;
 static void	interm_handle_signal(int signal)
@@ -130,7 +132,119 @@ static void	interm_handle_signal(int signal)
 	if (signal_callback) signal_callback(signal);
 }
 
-int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_signal_callback)(int)) {
+#define INTERM_HIST_COUNT 10
+#define INTERM_CMD_BUFFER_SIZE 1024
+#define INTERM_HIST_NEXT(index) ((index + 1) % INTERM_HIST_COUNT)
+#define INTERM_HIST_PREV(index) ((index + INTERM_HIST_COUNT - 1) % INTERM_HIST_COUNT)
+
+typedef struct interm_hist {
+	// Rolling buffer
+	size_t	current;
+	size_t	head;
+	size_t	tail; // First command
+	char	hist[INTERM_HIST_COUNT+1][INTERM_CMD_BUFFER_SIZE+1];
+}	t_interm_hist;
+
+static int	interm_send_cmd(t_interm_hist *hist, t_ksv cmd, t_interm_prompt _prompt, int (*_app_main)(size_t, char **))
+{
+	cmd.str[cmd.len] = 0;
+
+	if (!_prompt.once) {
+		char	*prev = hist->hist[INTERM_HIST_PREV(hist->head)];
+		if (k_strcmp(prev, cmd.str)) {
+			k_strncpy(hist->hist[hist->head], cmd.str, cmd.len);
+			hist->head = INTERM_HIST_NEXT(hist->head);
+			if (hist->head == hist->tail)
+				hist->tail = INTERM_HIST_NEXT(hist->tail);
+		}
+		hist->current = hist->head;
+	}
+
+	char	*parsed_command[22];
+	size_t	n = 0;
+
+	if (_prompt.no_parsing) {
+		if (_prompt.once && _prompt.rbuffer) {
+			k_snprintf(_prompt.rbuffer, _prompt.rbuffer_size, "%.*s", cmd.len, cmd.str);
+		}
+		else {
+			parsed_command[n++] = cmd.str;
+			parsed_command[n] = NULL;
+		}
+	}
+	else {
+		char	*str = cmd.str;
+
+		if (_prompt.once && _prompt.rbuffer) {
+			size_t	i = 0;
+			while (i < _prompt.rbuffer_size - 1 && *str) {
+				_prompt.rbuffer[i++] = *str;
+				if (*str == '"') {
+					bool	skip = false;
+					++str;
+					while (i < _prompt.rbuffer_size - 1 &&
+							*str && (skip || *str != '"')) {
+						_prompt.rbuffer[i++] = *str;
+						skip = !skip && *str == '\\';
+						++str;
+					}
+					if (i < _prompt.rbuffer_size - 1 && *str)
+						_prompt.rbuffer[i++] = *(str++);
+				}
+				else if (k_isspace(*str))
+					while (k_isspace(*str))
+						++str;
+				else
+					++str;
+			}
+			_prompt.rbuffer[i] = 0;
+		}
+
+		else {
+			while (*str && n < 20) {
+				while (k_isspace(*str))
+					++str;
+				if (!*str) break;
+				if (*str == '"' && str[1]) {
+					parsed_command[n] = str + 1;
+					while (*str && *(++str) != '"')
+						if (*str == '\\')
+							++str;
+					if (*str) *(str++) = 0;
+					char *arg = parsed_command[n];
+					size_t a = 0;
+					while (arg[a]) {
+						if (arg[a] == '\\')
+							++a;
+						*arg = arg[a];
+						++arg;
+					}
+					*arg = 0;
+				}
+				else {
+					parsed_command[n] = str;
+					while (*str && !k_isspace(*str))
+						++str;
+					if (*str) *(str++) = 0;
+				}
+				++n;
+			}
+			if (*str)
+				parsed_command[n++] = str;
+			parsed_command[n] = NULL;
+		}
+	}
+
+	if (!_prompt.once)
+		return _app_main(n, (char **)parsed_command);
+	else if (!_prompt.rbuffer)
+			return _app_main(n, (char **)parsed_command);
+	return 0;
+}
+
+int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(size_t, char **), void (*_signal_callback)(int)) {
+	assert(_app_main != NULL || (_prompt.once && _prompt.rbuffer && _prompt.rbuffer_size > 0));
+
 	struct sigaction	sa = {0};
 	if (_signal_callback)
 		signal_callback = _signal_callback;
@@ -139,37 +253,50 @@ int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_si
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 
+
+	interm_print_prompt(_prompt, 0);
+	get_cursor_position(&(size_t){0}, &__interm_prompt_length);
+
+
 	term_init(STDIN_FILENO);
 	term_set_raw();
 
 
-	bool	running = true;
+	t_interm_hist	history = {0};
 	char	c;
-	char	cmd_buffer[1024];
+	char	cmd_buffer[INTERM_CMD_BUFFER_SIZE+1];
 	t_ksv	cmd = {.str = cmd_buffer};
 	size_t	cursor = 0;
 	int		error_code = 0;
 
-	interm_print_prompt(_prompt, error_code);
-	while (running && !interrupt) {
+	while (!interrupt) {
+		errno = 0;
 		int r = read(terminal.fd, &c, 1);
-		if (r > 0) {
+		if (r < 0 && !(errno == EINTR)) {
+			k_fprintf(2, "\n%s:%d: ERROR: InTerm: Failed read. [%d] %s\n",
+				__FILE__, __LINE__, errno, strerror(errno));
+			error_code = 1;
+		}
+		else if (r > 0) {
 			if (c == '\n') {
-				if (cmd.len) {
+				if (cmd.len || _prompt.once) {
 					k_putnstr("\r\n", 2);
-					if (cmd.len >= 4 && !k_strncmp("exit", cmd.str, cmd.len)) {
-						running = false;
+					if (!_prompt.once && cmd.len >= 4 && !k_strncmp("exit", cmd.str, cmd.len))
 						break;
-					}
-					else if (cmd.len >= 5 && !k_strncmp("clear", cmd.str, cmd.len)) {
+					else if (!_prompt.once && cmd.len >= 5 && !k_strncmp("clear", cmd.str, cmd.len)) {
 						k_putnstr("\033[H\033[J", sizeof("\033[H\033[J") - 1);
 					}
 					else {
 						term_restore();
-						error_code = _app_main(cmd);
-						if (interrupt) break;
+						error_code = interm_send_cmd(&history, cmd, _prompt, _app_main);
+						if (interrupt || _prompt.once) break;
+
+						size_t	x = 0, y = 0;
+						get_cursor_position(&x, &y);
+						if (y != 1)
+							k_putchar('\n');
+
 						term_set_raw();
-						k_putnstr("\r\n", 2);
 //						k_printf("%s: Exit code: %d\n", _prompt.cstr, error_code);
 					}
 					cursor = 0;
@@ -183,21 +310,39 @@ int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_si
 			else if (c == 0x7f || c == 0x08) {
 				if (cursor && cmd.len) {
 					interm_delete_char_at_cursor(&cmd, &cursor);
-					interm_print_prompt(_prompt, error_code);
-					k_printf("%.*s\033[K\033[%dG",
-						cmd.len, cmd.str, onscreen_cursor_position(cursor, _prompt));
+					interm_print_cli(_prompt, error_code, cmd, cursor);
 				}
 			}
 
 			else if (c == '\033') {
 				int key = interm_get_key();
 				switch (key) {
-					case INTERM_KEY_END:
 					case INTERM_KEY_UP:
+						if (history.current != history.tail) {
+							history.current = INTERM_HIST_PREV(history.current);
+							k_strcpy(cmd.str, history.hist[history.current]);
+							cmd.len = k_strlen(history.hist[history.current]);
+							cursor = cmd.len;
+							interm_print_cli(_prompt, error_code, cmd, cursor);
+						}
+						break;
+					case INTERM_KEY_DOWN:
+						if (history.current != history.head) {
+							history.current = INTERM_HIST_NEXT(history.current);
+							if (history.current == history.head)
+								cmd.len = 0;
+							else {
+								k_strcpy(cmd.str, history.hist[history.current]);
+								cmd.len = k_strlen(history.hist[history.current]);
+							}
+							cursor = cmd.len;
+							interm_print_cli(_prompt, error_code, cmd, cursor);
+						}
+						break;
+					case INTERM_KEY_END:
 						cursor = cmd.len;
 						break;
 					case INTERM_KEY_HOME:
-					case INTERM_KEY_DOWN:
 						cursor = 0;
 						break;
 					case INTERM_KEY_CTRL_RIGHT:
@@ -231,15 +376,13 @@ int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_si
 						if (cursor < cmd.len) {
 							++cursor;
 							interm_delete_char_at_cursor(&cmd, &cursor);
-							interm_print_prompt(_prompt, error_code);
-							k_printf("%.*s\033[K", cmd.len, cmd.str);
+							interm_print_cli(_prompt, error_code, cmd, cursor);
 						}
 						break;
 					default:
 						//k_printf("[%d]", key);
 						break;
 				}
-				k_printf("\033[%dG", onscreen_cursor_position(cursor, _prompt));
 			}
 
 			else if (k_isprint(c)) {
@@ -251,9 +394,7 @@ int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_si
 					cmd.str[cursor] = c;
 					++cmd.len;
 					++cursor;
-					interm_print_prompt(_prompt, error_code);
-					k_printf("%.*s\033[K\033[%dG",
-						cmd.len, cmd.str, onscreen_cursor_position(cursor, _prompt));
+					interm_print_cli(_prompt, error_code, cmd, cursor);
 				}
 			}
 		}

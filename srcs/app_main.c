@@ -3,31 +3,44 @@
 #define INTERM_IMPLEMENTATION
 #include "interm.h"
 
-int	app_main(t_ksv cmd)
+int	app_main(size_t ac, char **av)
 {
-//	k_printf("%.*s", cmd.len, cmd.str);
-//
-//	return !(cmd.len && cmd.str[0] != 'e');
+	k_printf("%zu\n", ac);
+	for (size_t i = 0; i < ac; ++i) {
+		k_printf("[%s]", av[i]);
+	}
+//	k_printf("\n");
 
-	cmd.str[cmd.len] = 0;
-	t_interm_prompt p = {
-		.cstr = cmd.str,
-		.length = cmd.len
-	};
-	// init
-	interm_prompter(p, app_main, NULL); // call interm
-	// cleanup
+//	char	rbuffer[128];
+//	t_interm_prompt p = {
+//		.cstr = av[0],
+//		.no_err_indicator = true,
+//		.once = true,
+//		.rbuffer = rbuffer,
+//		.rbuffer_size = sizeof(rbuffer),
+//	};
+
+//	interm_prompter(p, app_main, NULL);
+
+//	k_printf("%s\n", av[0]);
+//	k_printf("%s\n", rbuffer);
 	return 0;
 }
 
 int	main(void)
 {
+	char	rbuffer[1024]; (void)rbuffer;
 	t_interm_prompt p = {
-		.cstr = "my prompt",
-		.length = 9
+		.cstr = "InTerm",
+//		.no_parsing = true,
+//		.no_err_indicator = true,
+//		.once = true,
+//		.rbuffer = rbuffer,
+//		.rbuffer_size = sizeof(rbuffer),
 	};
 	// init
 	interm_prompter(p, app_main, NULL); // call interm
+//	k_printf("%s\n", rbuffer);
 	// cleanup
 	return 0;
 }

@@ -17,7 +17,14 @@ typedef struct interm_prompt {
 	size_t	length;
 
 	// If true, the colored error indicator (this one: >) will not appear in the prompt.
-	bool	prevent_default;
+	bool	no_err_indicator;
+
+	// When true, will only prompt only once.
+	bool	once;
+	// When set and `once` is true,
+	// will return the command line through this instead of calling the callback.
+	char	*rbuffer;
+	size_t	rbuffer_size;
 }	t_interm_prompt;
 
 int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_signal_callback)(int));
@@ -30,6 +37,7 @@ int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_si
 #include <termios.h>
 #include <unistd.h>
 #include <signal.h>
+#include <assert.h>
 
 #include "libk.h"
 #include "libk_sv.h"
@@ -109,7 +117,7 @@ static void	interm_print_prompt(t_interm_prompt _prompt, int error_code)
 	if (!_prompt.cstr)
 		k_printf("\r%s"INTERM_PROMPT"\033[0m ", error_code ? INTERM_PROMPT_FAIL : INTERM_PROMPT_SUCCESS);
 	else {
-		if (_prompt.prevent_default)
+		if (_prompt.no_err_indicator)
 			k_printf("\r%s ", _prompt.cstr);
 		else
 			k_printf("\r%s %s"INTERM_PROMPT"\033[0m ",
@@ -181,6 +189,8 @@ static void	interm_handle_signal(int signal)
 }
 
 int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_signal_callback)(int)) {
+	assert(((!_prompt.once || (_prompt.once && !_prompt.rbuffer)) && _app_main != NULL));
+
 	struct sigaction	sa = {0};
 	if (_signal_callback)
 		signal_callback = _signal_callback;
@@ -212,7 +222,15 @@ int interm_prompter(t_interm_prompt _prompt, int (*_app_main)(t_ksv), void (*_si
 						k_putnstr("\033[H\033[J", sizeof("\033[H\033[J") - 1);
 					else {
 						term_restore();
-						error_code = _app_main(cmd);
+						if (!_prompt.once)
+							error_code = _app_main(cmd);
+						else {
+							if (_prompt.rbuffer)
+								k_snprintf(_prompt.rbuffer, _prompt.rbuffer_size, "%.*s", cmd.len, cmd.str);
+							else
+								_app_main(cmd);
+							break;
+						}
 						if (interrupt) break;
 						term_set_raw();
 						k_putnstr("\r\n", 2);

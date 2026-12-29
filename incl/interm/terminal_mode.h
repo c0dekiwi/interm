@@ -17,4 +17,6 @@ void	term_set_raw(void);
 
 void	term_restore(void);
 
+int		get_cursor_position(size_t *x, size_t *y);
+
 #endif // TERMINAL_MODE_H
