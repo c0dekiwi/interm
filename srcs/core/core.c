@@ -238,7 +238,7 @@ static int	interm_send_cmd(t_interm_hist *hist, t_ksv cmd, t_interm_prompt _prom
 	if (!_prompt.once)
 		return _app_main(n, (char **)parsed_command);
 	else if (!_prompt.rbuffer)
-			return _app_main(n, (char **)parsed_command);
+		return _app_main(n, (char **)parsed_command);
 	return 0;
 }
 

@@ -1,6 +1,8 @@
 #ifndef INTERM_H
 #define INTERM_H
 
+#include <stddef.h>
+
 typedef struct interm_prompt {
 	// The string to print as prompt.
 	// Can have styling with escape sequences :)
